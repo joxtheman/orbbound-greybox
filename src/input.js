@@ -9,6 +9,14 @@ const input = (() => {
   let recallPressed = false;
   let mouse = null; // position in canvas pixels
   const canvasEl = document.getElementById('game');
+  let mouseInUse = false; // a tap also moves a pretend mouse, so only a real one counts
+  let aimFinger = null;
+
+  const notePointer = (e) => {
+    mouseInUse = e.pointerType === 'mouse';
+  };
+  window.addEventListener('pointermove', notePointer, true);
+  window.addEventListener('pointerdown', notePointer, true);
 
   function trackMouse(e) {
     const box = canvasEl.getBoundingClientRect();
@@ -25,10 +33,77 @@ const input = (() => {
   });
   canvasEl.addEventListener('contextmenu', (e) => e.preventDefault());
 
+  // Touch: drag on the game to aim, lift the finger to throw. While the orb is
+  // away, touching the game calls it back instead.
+  canvasEl.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse' || aimFinger !== null) return;
+    e.preventDefault(); // no fake mouse events
+    if (orb.state !== 'held') { // this finger only recalls; lifting it won't throw
+      recallPressed = true;
+      return;
+    }
+    aimFinger = e.pointerId;
+    canvasEl.setPointerCapture(e.pointerId);
+    trackMouse(e);
+  });
+  canvasEl.addEventListener('pointermove', (e) => {
+    if (e.pointerId === aimFinger) trackMouse(e);
+  });
+  canvasEl.addEventListener('pointerup', (e) => {
+    if (e.pointerId !== aimFinger) return;
+    trackMouse(e);
+    throwPressed = true;
+    aimFinger = null;
+  });
+  canvasEl.addEventListener('pointercancel', (e) => {
+    if (e.pointerId === aimFinger) aimFinger = null;
+  });
+
+  // An on-screen button acts like holding a key. codeAt picks the key from the
+  // finger's position, so a thumb can slide from left to right without lifting.
+  function touchButton(element, codeAt) {
+    let finger = null, code = null;
+    const set = (next) => {
+      if (next === code) return;
+      if (code) down.delete(code);
+      code = next;
+      if (code) {
+        if (JUMP.includes(code)) jumpPressed = true;
+        down.add(code);
+      }
+      const buttons = element.matches('button') ? [element] : [...element.children];
+      buttons.forEach((b, i) => b.classList.toggle('held', !!code && (buttons.length === 1 || (i === 0) === (code === LEFT[0]))));
+    };
+    const release = (e) => {
+      if (e.pointerId !== finger) return;
+      finger = null;
+      set(null);
+    };
+    element.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      finger = e.pointerId;
+      e.target.setPointerCapture(finger);
+      set(codeAt(e));
+    });
+    element.addEventListener('pointermove', (e) => { if (e.pointerId === finger) set(codeAt(e)); });
+    element.addEventListener('pointerup', release);
+    element.addEventListener('pointercancel', release);
+    element.addEventListener('contextmenu', (e) => e.preventDefault()); // long press
+  }
+
+  const pad = document.getElementById('pad');
+  const [leftButton, rightButton] = pad.children;
+  touchButton(pad, (e) => {
+    const middle = (leftButton.getBoundingClientRect().right + rightButton.getBoundingClientRect().left) / 2;
+    return e.clientX < middle ? LEFT[0] : RIGHT[0];
+  });
+  touchButton(document.getElementById('touch-jump'), () => JUMP[0]);
+
   const any = (codes) => codes.some((code) => down.has(code));
 
   window.addEventListener('keydown', (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!document.getElementById('menu').hidden) return; // keys belong to the menu
     if ([...LEFT, ...RIGHT, ...JUMP].includes(e.code)) e.preventDefault();
     if (e.repeat) return;
     if (JUMP.includes(e.code)) jumpPressed = true;
@@ -44,6 +119,12 @@ const input = (() => {
     get direction() { return (any(RIGHT) ? 1 : 0) - (any(LEFT) ? 1 : 0); },
     get jumpHeld() { return any(JUMP); },
     get mouse() { return mouse; },
+    clear() {
+      down.clear();
+      jumpPressed = restartPressed = throwPressed = recallPressed = false;
+    },
+    // Draw the aim path only for a real mouse, or a finger on the game.
+    get aiming() { return mouseInUse || aimFinger !== null; },
     consumeThrow() { const v = throwPressed; throwPressed = false; return v; },
     consumeRecall() { const v = recallPressed; recallPressed = false; return v; },
     // "consume" returns true once per key press.
